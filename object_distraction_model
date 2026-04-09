@@ -1,0 +1,115 @@
+import cv2
+import time
+from ultralytics import YOLO
+
+# ---------------- YOLO Model ----------------
+model = YOLO("yolov8n.pt")
+
+# ---------------- Camera ----------------
+cap = cv2.VideoCapture(0)
+
+if not cap.isOpened():
+    print("Error: Camera not working")
+    exit()
+
+# ---------------- Timer ----------------
+phone_start = None
+away_start = None
+
+phone_alert_time = 5
+away_alert_time = 5
+
+start_time = time.time()
+active_time = 0
+
+# ---------------- Loop ----------------
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    # ---------------- YOLO Detection ----------------
+    results = model(frame)
+
+    phone_detected = False
+    person_present = False
+
+    for r in results:
+        for box in r.boxes:
+            cls = int(box.cls[0])
+            label = model.names[cls]
+
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+
+            # PERSON DETECTION
+            if label == "person":
+                person_present = True
+                cv2.rectangle(frame, (x1,y1), (x2,y2), (0,255,0), 2)
+                cv2.putText(frame, "PERSON", (x1,y1-10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,255,0), 2)
+
+            # PHONE DETECTION
+            if label == "cell phone":
+                phone_detected = True
+                cv2.rectangle(frame, (x1,y1), (x2,y2), (255,0,0), 2)
+                cv2.putText(frame, "PHONE", (x1,y1-10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,0,0), 2)
+
+    # ---------------- STATUS ----------------
+    status = "WORKING"
+    color = (0,255,0)
+
+    if not person_present:
+        if away_start is None:
+            away_start = time.time()
+
+        away_time = int(time.time() - away_start)
+
+        status = f"AWAY {away_time}s"
+        color = (0,165,255)
+
+        if away_time > away_alert_time:
+            status = "ALERT: ABSENT"
+            color = (0,0,255)
+
+    elif phone_detected:
+        if phone_start is None:
+            phone_start = time.time()
+
+        phone_time = int(time.time() - phone_start)
+
+        status = f"PHONE {phone_time}s"
+        color = (0,165,255)
+
+        if phone_time > phone_alert_time:
+            status = "ALERT: USING PHONE"
+            color = (0,0,255)
+
+    else:
+        active_time += 1
+        phone_start = None
+        away_start = None
+
+    # ---------------- Productivity ----------------
+    total_time = int(time.time() - start_time)
+
+    if total_time > 0:
+        productivity = int((active_time / total_time) * 100)
+    else:
+        productivity = 0
+
+    # ---------------- Display ----------------
+    cv2.putText(frame, status, (30,50),
+                cv2.FONT_HERSHEY_SIMPLEX, 1, color, 3)
+
+    cv2.putText(frame, f"Productivity: {productivity}%",
+                (30,100),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255,255,255), 2)
+
+    cv2.imshow("Distraction Monitor", frame)
+
+    if cv2.waitKey(1) & 0xFF == 27:
+        break
+
+cap.release()
+cv2.destroyAllWindows()

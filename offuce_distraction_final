@@ -1,0 +1,164 @@
+import cv2
+import time
+import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+from ultralytics import YOLO 
+
+# -------- MediaPipe Pose --------
+base_options = python.BaseOptions(model_asset_path="pose_landmarker_full.task")
+
+pose_options = vision.PoseLandmarkerOptions(
+    base_options=base_options,
+    running_mode=vision.RunningMode.IMAGE
+)
+
+pose_detector = vision.PoseLandmarker.create_from_options(pose_options)
+
+# -------- YOLO model --------
+yolo_model = YOLO("yolov8n.pt")
+
+# -------- Camera --------
+cap = cv2.VideoCapture(0)
+
+# -------- Timers --------
+phone_start = None
+away_start = None
+
+phone_alert_time = 10
+away_alert_time = 10
+
+start_time = time.time()
+active_time = 0
+
+while True:
+
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    mp_image = mp.Image(
+        image_format=mp.ImageFormat.SRGB,
+        data=rgb
+    )
+
+    pose_result = pose_detector.detect(mp_image)
+
+    person_present = False
+    looking_away = False
+
+    # -------- Pose Detection --------
+    if pose_result.pose_landmarks:
+
+        person_present = True
+
+        for pose in pose_result.pose_landmarks:
+
+            # draw landmarks
+            for landmark in pose:
+
+                x = int(landmark.x * frame.shape[1])
+                y = int(landmark.y * frame.shape[0])
+
+                cv2.circle(frame,(x,y),4,(0,255,0),-1)
+
+            # nose landmark for attention detection
+            nose = pose[0]
+
+            nx = int(nose.x * frame.shape[1])
+
+            if nx < frame.shape[1]*0.3 or nx > frame.shape[1]*0.7:
+                looking_away = True
+
+    # -------- Phone Detection --------
+    results = yolo_model(frame, stream=True)
+
+    phone_detected = False
+
+    for r in results:
+
+        for box in r.boxes:
+
+            cls = int(box.cls[0])
+            label = yolo_model.names[cls]
+
+            if label == "cell phone":
+
+                phone_detected = True
+
+                x1,y1,x2,y2 = map(int, box.xyxy[0])
+
+                cv2.rectangle(frame,(x1,y1),(x2,y2),(255,0,0),2)
+
+                cv2.putText(frame,"PHONE",(x1,y1-10),
+                            cv2.FONT_HERSHEY_SIMPLEX,0.7,(255,0,0),2)
+
+    # -------- Status Logic --------
+    status = "WORKING"
+    color = (0,255,0)
+
+    if not person_present:
+
+        if away_start is None:
+            away_start = time.time()
+
+        away_time = int(time.time() - away_start)
+
+        status = f"AWAY {away_time}s"
+        color = (0,165,255)
+
+        if away_time > away_alert_time:
+            status = "ALERT: ABSENT"
+            color = (0,0,255)
+
+    elif phone_detected:
+
+        if phone_start is None:
+            phone_start = time.time()
+
+        phone_time = int(time.time() - phone_start)
+
+        status = f"PHONE {phone_time}s"
+        color = (0,165,255)
+
+        if phone_time > phone_alert_time:
+            status = "ALERT: USING PHONE"
+            color = (0,0,255)
+
+    elif looking_away:
+
+        status = "LOOKING AWAY"
+        color = (0,255,255)
+
+    else:
+
+        active_time += 1
+
+        phone_start = None
+        away_start = None
+
+    # -------- Productivity Score --------
+    total_time = int(time.time() - start_time)
+
+    if total_time > 0:
+        productivity = int((active_time / total_time) * 100)
+    else:
+        productivity = 0
+
+    # -------- Display Text --------
+    cv2.putText(frame,status,(30,50),
+                cv2.FONT_HERSHEY_SIMPLEX,1,color,3)
+
+    cv2.putText(frame,f"Productivity: {productivity}%",
+                (30,100),
+                cv2.FONT_HERSHEY_SIMPLEX,0.8,(255,255,255),2)
+
+    cv2.imshow("Office Distraction Monitor",frame)
+
+    if cv2.waitKey(1) & 0xFF == 27:
+        break
+
+cap.release()
+cv2.destroyAllWindows()
